@@ -221,6 +221,45 @@ Flow-field             2 поля: dist (от лисы), dist2 (от прице�
 
 ---
 
+## 8. Web/WASM: пустой canvas и кто нашёл причину
+
+Первая веб-сборка стартовала, но экран оставался пустым: canvas 300×150,
+`MainLoop.running === true`, `runner` существует, а кадров нет.
+
+**~4 часа** ушло на поиск по неверному следу: подозрение падало на
+`-sEXIT_RUNTIME=1` («`exitJS` сразу после возврата из `main()` убивает
+рантайм») и на загадочный `MainLoop.resume()`. Наблюдения были точными —
+`MainLoop.func === null`, `currentlyRunningMainloop === 1`,
+`runtimeExited === true`, `MEMFS` полон, GL-контекст создан, — но причина
+оказалась другой.
+
+**Ошибку нашёл DeepSeek V4.1 Flash.** Настоящих причин было три:
+
+1. **Деструктор временного объекта гасил цикл.** `return fox::FoxGame(cfg).Run();`
+   — на вебе `Run()` не блокирует и сразу возвращает `0`, после чего временный
+   `FoxGame` умирает: `~App()` → `Shutdown()` → `emscripten_cancel_main_loop()`.
+   `MainLoop.pause()` обнуляет `func` и увеличивает `currentlyRunningMainloop`;
+   следующий rAF-тик вызывает `runtimeKeepalivePop()` → `maybeExit()` →
+   `runtimeExited = true` и `ABORT = true`. `-sEXIT_RUNTIME=1` только добивал
+   рантайм — виноват был деструктор.
+2. **`ImGui_ImplOpenGL3_Init("#version 330")`** — это desktop-GLSL; для WebGL
+   нужен `#version 300 es`, иначе «failed to compile vertex shader» и ImGui
+   не рисует ни пикселя.
+3. **Порт `contrib.glfw3` создаёт контекст без `majorVersion`**, поэтому при
+   одном `-sMAX_WEBGL_VERSION=2` получался **WebGL1** (GLSL ES 1.00) — и
+   `#version 300 es` не компилировался («unsupported shader version 300»).
+   Лечится `-sMIN_WEBGL_VERSION=2`.
+
+Итог: цикл живёт (`simulate_infinite_loop = 1`, игра создаётся в куче),
+шейдеры компилируются, контекст WebGL2, стабильные ~60 fps.
+
+Qwen4 35B, несмотря на неверную ветку, всё равно молодец: он довёл проект до
+рабочей веб-сборки, собрал точные улики (WAT-дизассемблер, состояние
+`MainLoop`, MEMFS, `GLctx`) и правильно описал, как `EXIT_RUNTIME=1`
+усиливает проблему.
+
+---
+
 *Хронология сжата по мотивам переписки. Полные детали — в коде:
 `src/game/LevelGen.*` (recursive division), `src/game/NavGrid.h`
 (flow-field), `src/game/FoxGame.*` (игра и второй волк).*

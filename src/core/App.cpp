@@ -2,6 +2,7 @@
 #include "core/Fonts.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
@@ -11,6 +12,14 @@
 
 #define GL_SILENCE_DEPRECATION
 #include <GLFW/glfw3.h>       // подтягивает системный GL-заголовок (glClear, glViewport)
+
+#ifdef __EMSCRIPTEN__
+    #include <emscripten/emscripten.h>
+    #include <GLFW/emscripten_glfw3.h>   // SetNextWindowCanvasSelector / MakeCanvasResizable / RequestFullscreen
+    #ifndef GL_GLEXT_PROTOTYPES
+        #define GL_GLEXT_PROTOTYPES      // glfw3.h (GLFW 3.4) объявляет прототипы GL-функций
+    #endif
+#endif
 
 namespace fox {
 
@@ -51,20 +60,36 @@ bool App::Init() {
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);  // учитывать масштаб 125%/150% в Windows
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);          // покажем после центрирования
 
+#ifdef __EMSCRIPTEN__
+    // Canvas = всё окно браузера. Селектор задаём ДО glfwCreateWindow,
+    // чтобы порт привязал именно <canvas id="canvas"> из shell.html.
+    emscripten::glfw3::SetNextWindowCanvasSelector("#canvas");
+#endif
+
     m_window = glfwCreateWindow(m_cfg.width, m_cfg.height, m_cfg.title.c_str(), nullptr, nullptr);
     if (!m_window) { glfwTerminate(); return false; }
 
+#ifdef __EMSCRIPTEN__
+    // Хвост окна прижимается к низу; размер задаёт сам браузер (окно)
+    emscripten::glfw3::MakeCanvasResizable(m_window, "window");
+#endif
+
     glfwSetWindowUserPointer(m_window, this);
     glfwSetDropCallback(m_window, DropCallback);
+#ifndef __EMSCRIPTEN__
     glfwSetWindowSizeLimits(m_window, 320, 240, GLFW_DONT_CARE, GLFW_DONT_CARE);
+#endif
 
     // Центрируем окно на рабочей области основного монитора
+    // (на вебе GLFW/Emscripten сам позиционирует canvas)
+#ifndef __EMSCRIPTEN__
     if (!wayland) {
         int mx, my, mw, mh, ww, wh;
         glfwGetMonitorWorkarea(glfwGetPrimaryMonitor(), &mx, &my, &mw, &mh);
         glfwGetWindowSize(m_window, &ww, &wh);
         glfwSetWindowPos(m_window, mx + (mw - ww) / 2, my + (mh - wh) / 2);
     }
+#endif
     glfwShowWindow(m_window);
     glfwMakeContextCurrent(m_window);
     glfwSwapInterval(m_cfg.vsync ? 1 : 0);
@@ -126,12 +151,24 @@ bool App::Init() {
 
     // --- Шрифты (кириллица + эмодзи) ----------------------------------------
     LoadedFonts fonts = LoadFonts(m_cfg.fontSize);
+#ifdef __EMSCRIPTEN__
+    // На вебе emscripten-бэкенд GLFW сам рендерит заголовок в <title>,
+    // свой borderless-заголовок не нужен — иначе дублируется и мышь «залипает».
+    m_useOwnTitleBar = false;
+#endif
     std::printf("[Fox] шрифт: %s\n[Fox] эмодзи: %s%s\n", fonts.mainPath.c_str(),
                 fonts.emojiPath.empty() ? "не найден" : fonts.emojiPath.c_str(),
                 fonts.colorEmoji ? " (цветные)" : "");
 
     ImGui_ImplGlfw_InitForOpenGL(m_window, true);
+#ifdef __EMSCRIPTEN__
+    // WebGL2 понимает только GLSL ES: "#version 330" (desktop GL) даёт
+    // "invalid version directive", шейдер не компилируется и ImGui не рисует
+    // ни одного пикселя (в консоли — failed to compile vertex shader).
+    ImGui_ImplOpenGL3_Init("#version 300 es");
+#else
     ImGui_ImplOpenGL3_Init("#version 330");
+#endif
 
     if (m_cfg.startFullscreen) SetFullscreen(true);
     return true;
@@ -139,6 +176,11 @@ bool App::Init() {
 
 void App::Shutdown() {
     if (!m_window) return;
+#ifdef __EMSCRIPTEN__
+    // Порт (emscripten-glfw) не умеет glfwTerminate из while-цикла:
+    // отменяем цикл и чистим GL/ImGui до DestroyWindow.
+    emscripten_cancel_main_loop();
+#endif
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
@@ -150,6 +192,16 @@ void App::Shutdown() {
 // ===========================================================================
 //  Главный цикл
 // ===========================================================================
+#ifdef __EMSCRIPTEN__
+// Шаг браузерного цикла (requestAnimationFrame => emscripten_set_main_loop).
+// Цикл крутит сам эмулятор, а не while, поэтому шаг вынесен в friend-функцию:
+// вызывает приватные Frame/Shutdown. При закрытии окна сначала cancel
+// (иначе планировщик может успеть позвать шаг повторно => гонка с Shutdown).
+void EmscriptenMainLoopStep(void* userData) {
+    static_cast<App*>(userData)->EmscriptenRunStep();
+}
+#endif
+
 int App::Run() {
     if (!Init()) {
         std::fprintf(stderr, "Не удалось создать окно / OpenGL 3.3 контекст\n");
@@ -157,58 +209,98 @@ int App::Run() {
     }
     OnStart();
 
-    ImGuiIO& io = ImGui::GetIO();
+#ifdef __EMSCRIPTEN__
+    // Браузер крутит цикл сам (requestAnimationFrame), а не while:
+    // эмулятор из libglfw.js не умеет блокирующий цикл.
+    //
+    // simulate_infinite_loop = 1 (последний аргумент) обязателен:
+    //   * setMainLoop выбросит 'unwind' и main() НЕ вернётся, поэтому
+    //     деструкторы (в т.ч. временного App из main.cpp) не выполнятся и не
+    //     вызовут Shutdown() → emscripten_cancel_main_loop() до первого кадра;
+    //   * exitJS(ret, implicit) после возврата из main не тронет рантайм
+    //     (при EXIT_RUNTIME=1 он сделал бы runtimeExited = true).
+    // Остановка — только через emscripten_cancel_main_loop() из EmscriptenRunStep.
+    emscripten_set_main_loop_arg(EmscriptenMainLoopStep, this, 0, 1);
+    return 0;   // управление вернётся сюда только из JS (emscripten_cancel_main_loop)
+#else
     while (!glfwWindowShouldClose(m_window)) {
         glfwPollEvents();
         if (glfwGetWindowAttrib(m_window, GLFW_ICONIFIED)) {  // свернуто — не жжём GPU
             ImGui_ImplGlfw_Sleep(10);
             continue;
         }
-
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
-
-        HandleHotkeys();
-        DrawTitleBar();     // верхняя полоса: меню + (если без рамки) кнопки окна
-
-        // 1) Холст — фон всего окна. Создаётся первым => всегда позади панелей.
-        if (BeginCanvas()) OnCanvas();
-        EndCanvas();
-
-        // 2) Докспейс поверх холста. Центр «прозрачный» для мыши и картинки.
-        if (m_cfg.docking)
-            m_dockspaceId = ImGui::DockSpaceOverViewport(0, nullptr,
-                                ImGuiDockNodeFlags_PassthruCentralNode);
-
-        // 3) Твои панели
-        OnUI();
-
-        DrawResizeGrip();
-
-        // --- Рендер ---------------------------------------------------------
-        ImGui::Render();
-        int fbw, fbh;
-        glfwGetFramebufferSize(m_window, &fbw, &fbh);    // реальные пиксели (HiDPI!)
-        glViewport(0, 0, fbw, fbh);
-        const ImVec4& cc = m_cfg.clearColor;
-        const float a = m_cfg.transparent ? cc.w : 1.0f;
-        glClearColor(cc.x * a, cc.y * a, cc.z * a, a);   // премультиплицированная альфа
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-            GLFWwindow* backup = glfwGetCurrentContext();
-            ImGui::UpdatePlatformWindows();
-            ImGui::RenderPlatformWindowsDefault();
-            glfwMakeContextCurrent(backup);
-        }
-        glfwSwapBuffers(m_window);
+        Frame();
     }
 
     OnShutdown();
     Shutdown();
     return 0;
+#endif
+}
+
+#ifdef __EMSCRIPTEN__
+void App::EmscriptenRunStep() {
+    if (glfwWindowShouldClose(m_window)) {   // Ctrl+Q / конец => выход
+        OnShutdown();
+        emscripten_cancel_main_loop();
+        Shutdown();
+        return;
+    }
+    Frame();
+}
+#endif
+
+// Один кадр: события => ImGui-панели => рендер => swap
+void App::Frame() {
+    glfwPollEvents();
+    ImGuiIO& io = ImGui::GetIO();
+
+#ifdef __EMSCRIPTEN__
+    // Выход из браузера по Esc (fullscreenchange обрабатывает порт) —
+    // синкаем m_fullscreen, иначе F11 не вернёт режим обратно.
+    if (m_fullscreen && !emscripten::glfw3::IsWindowFullscreen(m_window))
+        m_fullscreen = false;
+#endif
+
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+
+    HandleHotkeys();
+    DrawTitleBar();     // верхняя полоса: меню + (если без рамки) кнопки окна
+
+    // 1) Холст — фон всего окна. Создаётся первым => всегда позади панелей.
+    if (BeginCanvas()) OnCanvas();
+    EndCanvas();
+
+    // 2) Докспейс поверх холста. Центр «прозрачный» для мыши и картинки.
+    if (m_cfg.docking)
+        m_dockspaceId = ImGui::DockSpaceOverViewport(0, nullptr,
+                            ImGuiDockNodeFlags_PassthruCentralNode);
+
+    // 3) Твои панели
+    OnUI();
+
+    DrawResizeGrip();
+
+    // --- Рендер -------------------------------------------------------------
+    ImGui::Render();
+    int fbw, fbh;
+    glfwGetFramebufferSize(m_window, &fbw, &fbh);    // реальные пиксели (HiDPI!)
+    glViewport(0, 0, fbw, fbh);
+    const ImVec4& cc = m_cfg.clearColor;
+    const float a = m_cfg.transparent ? cc.w : 1.0f;
+    glClearColor(cc.x * a, cc.y * a, cc.z * a, a);   // премультиплицированная альфа
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+        GLFWwindow* backup = glfwGetCurrentContext();
+        ImGui::UpdatePlatformWindows();
+        ImGui::RenderPlatformWindowsDefault();
+        glfwMakeContextCurrent(backup);
+    }
+    glfwSwapBuffers(m_window);
 }
 
 // ===========================================================================
@@ -412,6 +504,24 @@ MonitorInfo App::CurrentMonitor() const {
 
 void App::SetFullscreen(bool on) {
     if (on == m_fullscreen) return;
+#ifdef __EMSCRIPTEN__
+    if (on) {
+        // Браузерное Fullscreen API: только из пользовательского события
+        // (клик/клавиша — F11/Alt+Enter сюда попадают). Порт сам синхронизирует
+        // окно и canvas и ставит флаг внутри GLFW.
+        emscripten::glfw3::RequestFullscreen(m_window, false, true);
+        m_fullscreen = true;   // enter-событие async — фиксируем сразу
+    } else {
+        // Выход по Esc браузер делает сам (событиеfullscreenchange синкает
+        // внутренний флаг GLFW), поэтому проверяем по IsWindowFullscreen,
+        // а не по m_fullscreen:
+        //   флаг уже сброшен  => пользователь вышел через Esc
+        //   флаг ещё стоит    => выходим программно через JS
+        if (emscripten::glfw3::IsWindowFullscreen(m_window))
+            EM_ASM({ document.exitFullscreen(); });
+        m_fullscreen = false;
+    }
+#else
     if (on) {
         glfwGetWindowPos(m_window, &m_savedX, &m_savedY);
         glfwGetWindowSize(m_window, &m_savedW, &m_savedH);
@@ -425,6 +535,7 @@ void App::SetFullscreen(bool on) {
     }
     glfwSwapInterval(m_cfg.vsync ? 1 : 0);   // некоторые драйверы сбрасывают vsync
     m_fullscreen = on;
+#endif
 }
 
 void App::ToggleMaximize() {
@@ -438,6 +549,7 @@ void App::Close()    { glfwSetWindowShouldClose(m_window, GLFW_TRUE); }
 
 void App::SetTitle(const std::string& title) {
     m_cfg.title = title;
+    // На вебе glfwSetWindowTitle пишет и в document.title (порт emscripten-glfw)
     glfwSetWindowTitle(m_window, title.c_str());
 }
 

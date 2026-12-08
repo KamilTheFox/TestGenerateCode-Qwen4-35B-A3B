@@ -2,9 +2,43 @@ cmake_minimum_required(VERSION 3.16)
 project(FoxAppTestCpp LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
-# Настройки шаблона (можно менять через -D... при конфигурации)
+ # Web (Emscripten): фикс платформенных переменных.
+ #   CMake 4.5 на Windows-хосте выставляет WIN32=1 из внутреннего кода ПОСЛЕ
+ #   подключения тулчейна (Emscripten.cmake делает set(WIN32), но CMake
+ #   перевыставляет обратно). FreeType проверяет if(WIN32) и тянет
+ #   builds/windows/ftsystem.c (windows.h) + enable_language(RC).
+ #   Три слоя фикса:
+ #   1. WIN32/APPLE/UNIX переопределяем сразу после project()
+ #   2. CMAKE_PROJECT_INCLUDE_BEFORE — хук после project() (когда CMake уже
+ #      вычислил платформенные переменные, но до FetchContent_MakeAvailable)
+ #   3. FT_WITH_RESOURCE_FILE=OFF + windres на всякий случай
+ # ---------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    set(WIN32)       # не Windows, а Emscripten/WASM
+    set(APPLE)
+    set(UNIX 1)      # POSIX-совместимый таргет
+
+    # Хук после project(): CMake только что вычислил WIN32=1 — сбрасываем
+    set(CMAKE_PROJECT_INCLUDE_BEFORE
+        "${CMAKE_CURRENT_LIST_DIR}/cmake/EmscriptenFix.cmake")
+endif()
+
 # ---------------------------------------------------------------------------
+ # Настройки шаблона (можно менять через -D... при конфигурации)
+ # ---------------------------------------------------------------------------
 option(FOX_ENABLE_FREETYPE "FreeType: цветные эмодзи и более чёткий текст" ON)
+# Веб (Emscripten): GLFW берётся из порта contrib.glfw3 (pongasoft/emscripten-glfw,
+# GLFW 3.4 API), а GL-функции грузятся ГЛОБАЛЬНО (-sGLOBALIZE_LOADER), потому что
+# порт вызывает glClear/glViewport/... напрямую, без загрузчика (glad LOCAL).
+if(EMSCRIPTEN)
+    option(FOX_GLAD_LOADER "glad: глобальный загрузчик (веб)" ON)
+else()
+    option(FOX_GLAD_LOADER "glad: глобальный загрузчик (веб)" OFF)
+endif()
+set(FOX_GLAD_LOADER_FLAG "")
+if(FOX_GLAD_LOADER)
+    set(FOX_GLAD_LOADER_FLAG LOADER)
+endif()
 # Цветной векторный эмодзи-шрифт Twemoji (Mozilla, COLR, лицензия CC-BY 4.0).
 # В Windows есть свой Segoe UI Emoji, в Linux системный Noto Color Emoji ImGui не тянет.
 if(WIN32)
@@ -27,24 +61,70 @@ if(WIN32 AND MINGW)
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -static-libgcc -static-libstdc++")
 endif()
 
+# ---------------------------------------------------------------------------
+ # Web: общие флаги компиляции/ликовки.
+ #   --use-port=contrib.glfw3   — GLFW 3.4 поверх canvas/WebGL (compile + link!)
+ #   -sMAX_WEBGL_VERSION=2      — разрешить WebGL2
+ #   -sMIN_WEBGL_VERSION=2      — ТРЕБОВАТЬ WebGL2. Порт contrib.glfw3 создаёт
+ #                                контекст через GL.createContext() без
+ #                                majorVersion, поэтому без MIN_WEBGL_VERSION=2
+ #                                получится WebGL1 (GLSL ES 1.00) и шейдер
+ #                                ImGui "#version 300 es" не скомпилируется.
+ #   -sALLOW_MEMORY_GROWTH      — памяти растёт по мере надобности
+ #   --preload-file assets      — шрифты в MEMFS (системных шрифтов в браузере нет)
+ #   --shell-file               — наш HTML с canvas и прогресс-баром
+ #   -sEXIT_RUNTIME=0           — НЕ завершать рантайм. Браузерное приложение
+ #                                живёт до закрытия вкладки; при EXIT_RUNTIME=1
+ #                                отмена main loop (emscripten_cancel_main_loop)
+ #                                превращается в exitJS() => runtimeExited=true
+ #                                и все кадры навсегда становятся no-op.
+ # ---------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    # Emscripten.cmake ставит CMAKE_EXECUTABLE_SUFFIX=.js => суффикс .js =>
+    # emcc: OFormat.JS => shell.html игнорируется (генерится голое JS).
+    # Меняем на .html => OFormat.HTML => shell.html подставляется (shell + js +
+    # wasm в одном .html, как exe -> .html у нативной сборки).
+    set(CMAKE_EXECUTABLE_SUFFIX ".html" CACHE STRING "" FORCE)
+    set(FOX_PORT_OPTS "--use-port=contrib.glfw3")
+    set(FOX_LINK_OPTS
+        -sMAX_WEBGL_VERSION=2
+        -sMIN_WEBGL_VERSION=2
+        -sALLOW_MEMORY_GROWTH=1
+        -sINITIAL_MEMORY=256MB
+        -sEXIT_RUNTIME=0
+        -sFORCE_FILESYSTEM=1
+        "-g" "-gseparate-dwarf"
+        "--preload-file=${CMAKE_SOURCE_DIR}/assets@assets"
+        "--shell-file=${CMAKE_SOURCE_DIR}/shell.html")
+endif()
+
 include(FetchContent)
 
 # ---------------------------------------------------------------------------
-# GLFW (окно, ввод, мониторы)
-# ---------------------------------------------------------------------------
-set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(glfw
-    GIT_REPOSITORY https://github.com/glfw/glfw.git
-    GIT_TAG        3.4
-    GIT_SHALLOW    TRUE)
-FetchContent_MakeAvailable(glfw)
+ # GLFW (окно, ввод, мониторы)
+ #   натив: FetchContent GLFW 3.4;  веб: порт contrib.glfw3 (см. FOX_PORT_OPTS)
+ # ---------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    message(STATUS "GLFW: emscripten-порт (contrib.glfw3), GLFW 3.4 API")
+else()
+    set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glfw
+        GIT_REPOSITORY https://github.com/glfw/glfw.git
+        GIT_TAG        3.4
+        GIT_SHALLOW    TRUE)
+    FetchContent_MakeAvailable(glfw)
+endif()
 
 # ---------------------------------------------------------------------------
-# GLAD 2 (загрузка функций OpenGL 3.3)
-# ---------------------------------------------------------------------------
+ # GLAD 2 (загрузка функций OpenGL 3.3)
+ # ---------------------------------------------------------------------------
+# Примечание: glad_add_library v2.0.8 подмешивает GG_UNPARSED_ARGUMENTS в API
+# (строка `__glad_c_library(... ${GG_UNPARSED_ARGUMENTS} API ${GG_API})`),
+# поэтому REPRODUCIBLE и LOADER передаём через EXTENSIONS (парсится как
+# unparsed-аргументы __glad_c_library, но в GLAD_API не попадает).
 FetchContent_Declare(glad
     GIT_REPOSITORY https://github.com/Dav1dde/glad.git
     GIT_TAG        v2.0.8
@@ -54,13 +134,13 @@ FetchContent_Declare(glad
 FetchContent_MakeAvailable(glad)
 
 glad_add_library(glad_gl_core_33
-    REPRODUCIBLE
     API gl:core=3.3
+    EXTENSIONS REPRODUCIBLE ${FOX_GLAD_LOADER_FLAG}
 )
 
 # ---------------------------------------------------------------------------
-# FreeType (нужен для цветных эмодзи)
-# ---------------------------------------------------------------------------
+ # FreeType (нужен для цветных эмодзи)
+ # ---------------------------------------------------------------------------
 if(FOX_ENABLE_FREETYPE)
     set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
     set(FT_DISABLE_BROTLI   ON CACHE BOOL "" FORCE)
@@ -68,7 +148,7 @@ if(FOX_ENABLE_FREETYPE)
     set(FT_DISABLE_ZLIB     ON CACHE BOOL "" FORCE)
     # PNG нужен для Noto Color Emoji (Linux): глифы там — PNG-картинки.
     # Segoe UI Emoji (Windows) — векторный COLR, ему PNG не нужен.
-    if(WIN32)
+    if(WIN32 OR EMSCRIPTEN)
         set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
     else()
         find_package(PNG QUIET)
@@ -89,8 +169,8 @@ if(FOX_ENABLE_FREETYPE)
 endif()
 
 # ---------------------------------------------------------------------------
-# Dear ImGui (ветка docking: докинг панелей + окна вне главного окна)
-# ---------------------------------------------------------------------------
+ # Dear ImGui (ветка docking: докинг панелей + окна вне главного окна)
+ # ---------------------------------------------------------------------------
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG        v1.93.0-docking
@@ -122,7 +202,10 @@ if(FOX_ENABLE_FREETYPE)
 endif()
 
 # OpenGL
-if(WIN32)
+if(EMSCRIPTEN)
+    # WebGL уже предоставлен Emscripten: -lGL (добавляет порт) + lib/emscripten/libGL.a
+    target_link_libraries(imgui PUBLIC GL)
+elseif(WIN32)
     target_link_libraries(imgui PUBLIC opengl32 gdi32 imm32)
 elseif(APPLE)
     target_link_libraries(imgui PUBLIC "-framework OpenGL")
@@ -133,8 +216,8 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Приложение
-# ---------------------------------------------------------------------------
+ # Приложение
+ # ---------------------------------------------------------------------------
 add_executable(${FOX_APP_NAME}
     src/main.cpp
     src/core/App.cpp
@@ -151,6 +234,14 @@ if(MSVC)
     target_compile_options(${FOX_APP_NAME} PRIVATE /utf-8 /W4)
 else()
     target_compile_options(${FOX_APP_NAME} PRIVATE -Wall -Wextra)
+endif()
+
+# Web: флаги порта + линковка html/wasm
+if(EMSCRIPTEN)
+    target_compile_options(${FOX_APP_NAME} PUBLIC ${FOX_PORT_OPTS})
+    target_link_options(${FOX_APP_NAME} PUBLIC
+        ${FOX_PORT_OPTS}
+        ${FOX_LINK_OPTS})
 endif()
 
 # Папка assets/ (свои шрифты, картинки) копируется рядом с exe

@@ -32,5 +32,16 @@ int main() {
     cfg.fontSize   = 20.0f;
     cfg.clearColor = ImVec4(0.05f, 0.07f, 0.06f, 1.0f);
     cfg.iniFile    = "foxgame.ini";
+#ifdef __EMSCRIPTEN__
+    // На вебе Run() не блокирует: он регистрирует шаг в emscripten_set_main_loop
+    // и возвращает управление браузеру. Объект App обязан жить всю сессию —
+    // его деструктор вызывает Shutdown() → emscripten_cancel_main_loop().
+    // Временный объект (fox::FoxGame(cfg).Run()) умирает сразу после возврата
+    // Run() и гасит цикл до первого кадра: canvas 300×150, MainLoop.func=null.
+    // Поэтому намеренно создаём игру в куче и не удаляем (страница живёт вечно).
+    auto* game = new fox::FoxGame(cfg);
+    return game->Run();
+#else
     return fox::FoxGame(cfg).Run();
+#endif
 }

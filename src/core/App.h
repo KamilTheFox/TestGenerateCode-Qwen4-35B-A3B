@@ -74,6 +74,7 @@ protected:
 private:
     bool BeginCanvas();
     void EndCanvas();
+    void Frame();        // один кадр (события => ImGui => рендер)
     bool TitleButton(const char* id, int kind, ImVec2 size);
     bool Init();
     void Shutdown();
@@ -83,6 +84,15 @@ private:
     GLFWmonitor* MonitorUnderWindow() const;
 
     static void DropCallback(GLFWwindow* w, int count, const char** paths);
+
+    // --- Веб (Emscripten) ----------------------------------------------------
+    // Цикл крутит браузер через emscripten_set_main_loop, а не while, поэтому
+    // step-функция живёт вне класса и вызывает приватные Frame/Shutdown.
+    friend void EmscriptenMainLoopStep(void* userData);
+
+#ifdef __EMSCRIPTEN__
+    void EmscriptenRunStep();    // один шаг браузерного цикла
+#endif
 
     AppConfig   m_cfg;
     GLFWwindow* m_window = nullptr;

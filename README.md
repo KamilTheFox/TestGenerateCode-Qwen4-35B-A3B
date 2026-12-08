@@ -81,6 +81,66 @@ cmake --build build
 Получается один статический `.exe` без DLL и без консоли (в Debug консоль остаётся для `printf`).
 Visual Studio тоже работает: «Открыть папку» → CMake подхватится сам.
 
+### Web (Emscripten / WASM)
+
+Одна кодовая база на **Windows + Linux + Web**: GLFW берётся из emscripten-порта
+`contrib.glfw3` (pongasoft, GLFW 3.4 API), GL-функции — glad (OpenGL 3.3 → WebGL2),
+шрифты (Tahoma + Twemoji) и ассеты упаковываются в MEMFS (`--preload-file assets@assets`).
+
+```bash
+# один раз: emsdk 3.1.70+ и активация
+emsdk install latest
+emsdk activate latest
+# Windows: .ps1-скрипты режет execution policy — используем .bat
+cmd /c D:\Builds\emsdk\emsdk.bat
+
+cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE=D:/Builds/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake
+cmake --build build-web
+# запуск:
+python -m http.server -d build-web 8080
+#   → http://localhost:8080/FoxAppTestCpp.html
+```
+
+Генерится `FoxAppTestCpp.html` (shell + js + wasm + preload-данные). Открывать
+**через http** (fetch `.wasm`/`.data`), не `file://`. Управление — как в нативе:
+WASD/стрелки, P, R, N, F11 (полный экран через браузерный Fullscreen API; canvas
+резайзится под «окно» — `MakeCanvasResizable(m_window, "window")`).
+
+Что важно в `CMakeLists.txt` (всё под `if(EMSCRIPTEN)`):
+
+- **`set(WIN32)`/`set(UNIX 1)` + `CMAKE_PROJECT_INCLUDE_BEFORE` → `cmake/EmscriptenFix.cmake`** —
+  CMake 4.5 на Windows-хосте ставит `WIN32=1` из внутреннего кода ПОСЛЕ тулчейна;
+  FreeType проверяет `if(WIN32)` и тянет `builds/windows/ftsystem.c` (windows.h) +
+  `enable_language(RC)`. Хук после `project()` сбрасывает `WIN32`/`APPLE` и ставит
+  `FT_WITH_RESOURCE_FILE=OFF` → freetype берёт POSIX-ветки (`src/base/ftsystem.c`).
+- **glad `EXTENSIONS REPRODUCIBLE LOADER`** — баг v2.0.8: unparsed-аргументы
+  `glad_add_library` подмешиваются в `--api`; `LOADER` (и REPRODUCIBLE) передаём
+  через `EXTENSIONS` (парсятся как unparsed, но в `GLAD_API` не попадают).
+- **`CMAKE_EXECUTABLE_SUFFIX=.html`** — Emscripten.cmake ставит `.js`; суффикс `.js`
+  даёт emcc `OFormat.JS` и shell.html **игнорируется** (генерится голое JS).
+  С `.html` — `OFormat.HTML`: shell + js + wasm в одном файле (как exe → .html).
+  `--shell-file`/`--output_emscripten` парсятся только при `OFormat.HTML`.
+- **Порт GLFW**: `--use-port=contrib.glfw3` в compile И link opts; `SetNextWindowCanvasSelector("#canvas")`
+  до `glfwCreateWindow`, `MakeCanvasResizable(m_window, "window")` после; свой
+  заголовок отключается (`m_useOwnTitleBar=false`). Полноэкранный режим —
+  `emscripten::glfw3::RequestFullscreen(window, false, true)` + `IsWindowFullscreen()`
+  для синка Esc (`Frame()`), выход через `EM_ASM({ document.exitFullscreen(); })`.
+- **main loop** — `emscripten_set_main_loop_arg(..., 0, /*simulate_infinite_loop=*/1)`:
+  `main()` не возвращается, поэтому деструкторы не вызывают `Shutdown()` →
+  `emscripten_cancel_main_loop()` до первого кадра. `Frame()` вынесен из `Run()`,
+  close-order: `OnShutdown()` → `emscripten_cancel_main_loop()` → `Shutdown()`.
+- **`-sEXIT_RUNTIME=0`** — браузерное приложение живёт до закрытия вкладки; при
+  `EXIT_RUNTIME=1` отмена цикла превращается в `exitJS` → `runtimeExited = true`,
+  и кадры навсегда становятся no-op.
+- **`-sMIN_WEBGL_VERSION=2` + `#version 300 es`** — порт `contrib.glfw3` создаёт
+  контекст без `majorVersion`, и с одним `-sMAX_WEBGL_VERSION=2` получается
+  WebGL1; шейдер ImGui с `#version 330`/`300 es` там не компилируется, и экран
+  остаётся пустым.
+- **FreeType**: `FT_DISABLE_PNG ON`, `FT_DISABLE_HARFBUZZ/BROTLI/BZIP2/ZLIB ON`.
+- **`-sMAIN_MODULE=1` не нужен**: он включает SIDE_MODULE-механику → `-fPIC`/`-pie`
+  и `wasm-ld` ругается на relocation'ы non-PIC объектов.
+
 ### Linux (Debian / Ubuntu / Astra)
 ```bash
 sudo apt install build-essential cmake git libgl-dev libpng-dev \
@@ -140,3 +200,7 @@ Fedora: `sudo dnf install gcc-c++ cmake git mesa-libGL-devel libpng-devel libXra
   (MSYS2 UCRT64 g++).
 - Вся хронология разработки — от голого шаблона до flow-field-лабиринта
   со второго волком — зафиксирована в [HISTORY.md](HISTORY.md).
+- **Веб-порт:** всё до пустого экрана сделал Qwen4 35B, но причину он ~4 часа
+  искал по неверному следу (`EXIT_RUNTIME`). Настоящую причину — деструктор
+  временного `App`, desktop-GLSL и WebGL1 вместо WebGL2 — нашёл
+  **DeepSeek V4.1 Flash** (подробности: [HISTORY.md, раздел 8](HISTORY.md#8-webwasm-пустой-canvas-и-кто-нашёл-причину)).

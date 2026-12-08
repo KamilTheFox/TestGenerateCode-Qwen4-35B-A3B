@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>🦊 Лисичка и Волк</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d0f0e;
+    }
+    /* Canvas = всё окно браузера (порт привязывает его через "window") */
+    #canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #canvas:focus { outline: none; }
+
+    /* Прелоадер: пока грузится wasm/шрифты */
+    #status {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      text-align: center;
+      color: #e8a33d;
+      font-family: 'Segoe UI', Tahoma, sans-serif;
+      font-size: 20px;
+      pointer-events: none;
+    }
+    #status .title { font-size: 30px; margin-bottom: 14px; }
+    #barOuter {
+      width: 280px;
+      height: 10px;
+      margin: 10px auto 0;
+      border: 1px solid #e8a33d;
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    #barInner {
+      width: 0%;
+      height: 100%;
+      background: #e8a33d;
+      transition: width 0.15s ease;
+    }
+    #status.done { display: none; }
+    #status.error { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>
+
+  <div id="status">
+    <div class="title">🦊 Лисичка и Волк</div>
+    <div id="statusText">Загрузка…</div>
+    <div id="barOuter"><div id="barInner"></div></div>
+  </div>
+
+  <script>
+    var statusEl   = document.getElementById('status');
+    var statusText = document.getElementById('statusText');
+    var barInner   = document.getElementById('barInner');
+
+    var Module = {
+      canvas: (function () { return document.getElementById('canvas'); })(),
+      // Прогресс загрузки .wasm / .data / шрифтов
+      setStatus: function (text) {
+        if (Module.setStatus.last === text) return;
+        Module.setStatus.last = text;
+        if (!text) {
+          statusEl.classList.add('done');
+        } else if (typeof text === 'object') {
+          statusText.textContent = 'Загрузка…';
+          barInner.style.width = Math.round(text.total ? (text.loaded / text.total) * 100 : 0) + '%';
+        } else {
+          statusText.textContent = text;
+        }
+      },
+      onAbort: function (what) {
+        statusEl.classList.add('error');
+        statusText.textContent = 'Ошибка: ' + what;
+      },
+      print:    function (t) { console.log(t); },
+      printErr: function (t) { console.warn(t); },
+      onRuntimeInitialized: function () {
+        statusText.textContent = 'Готово';
+      },
+    };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>
