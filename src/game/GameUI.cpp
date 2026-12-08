@@ -40,9 +40,14 @@ GrowthResult GameUI::GrowForApple(float currentRadius, float maxRadius,
 //  Позиция: слева, ниже title bar (с отступом).
 // -----------------------------------------------------------------------------
 void GameUI::DrawHUD(const Actor& fox, const Actor& /*wolf*/,
-                     int score, int best, float lives, State state,
-                     float titleBarHeight) {
+                     const SafeInt& score, const SafeInt& best,
+                     float lives, State state, float titleBarHeight) {
     const float hudY = titleBarHeight + 40.0f;  // ниже title bar с запасом
+
+    // Расшифровка — один раз за кадр, в локальные int. Виджеты получают
+    // уже int, но значение в памяти (SafeInt) по-прежнему key ^ value.
+    const int scoreI = score.Get();
+    const int bestI  = best.Get();
 
     ImGui::SetNextWindowPos(ImVec2(14, hudY));
     ImGui::SetNextWindowBgAlpha(0.55f);
@@ -61,10 +66,10 @@ void GameUI::DrawHUD(const Actor& fox, const Actor& /*wolf*/,
     }
     ImGui::Text("%s", hearts.c_str());
 
-    ImGui::Text("🍎 Яблоки: %d", score);
-    ImGui::Text("🏆 Рекорд: %d", best);
+    ImGui::Text("🍎 Яблоки: %d", scoreI);
+    ImGui::Text("🏆 Рекорд: %d", bestI);
     ImGui::Text("Размер лисы: %.1fx", fox.radius / 14.0f);
-    if (score >= 200)
+    if (scoreI >= 200)
         ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "🐺 Второй волк на охоте!");
 
     if (state == State::Paused)
@@ -128,7 +133,8 @@ void GameUI::DrawToolPanel(const Actor& fox) {
 // -----------------------------------------------------------------------------
 //  Экран смерти: центрирование по viewport
 // -----------------------------------------------------------------------------
-void GameUI::DrawDeathScreen(int score, int best, bool newRecord) {
+void GameUI::DrawDeathScreen(const SafeInt& score, const SafeInt& best,
+                             bool newRecord) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowBgAlpha(0.85f);
 
@@ -136,13 +142,17 @@ void GameUI::DrawDeathScreen(int score, int best, bool newRecord) {
                             ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(0, 0), ImGuiCond_FirstUseEver);
 
+    // Расшифровка один раз за кадр (см. DrawHUD).
+    const int scoreI = score.Get();
+    const int bestI  = best.Get();
+
     ImGui::Begin("Смерть 🦊", nullptr,
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.25f, 1.0f), "Лису догнал волк!");
     ImGui::Separator();
-    ImGui::Text("Счёт:   🍎 %d", score);
-    ImGui::Text("Рекорд: 🏆 %d", best);
-    if (newRecord && score > 0)
+    ImGui::Text("Счёт:   🍎 %d", scoreI);
+    ImGui::Text("Рекорд: 🏆 %d", bestI);
+    if (newRecord && scoreI > 0)
         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "✨ Новый рекорд!");
     ImGui::Spacing();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(24, 10));

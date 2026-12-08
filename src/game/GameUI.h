@@ -5,6 +5,7 @@
 //  Всё рисуется через ImGui-виджеты. Настройки игры приходят снаружи
 //  (GameSettings) и меняются через слайдеры/чекбоксы.
 // ============================================================================
+#include "core/SafeInt.h"
 #include "game/Entities.h"
 #include "game/LevelGen.h"
 #include "game/Math.h"
@@ -57,13 +58,18 @@ public:
     explicit GameUI(GameSettings& settings) : m_settings(settings) {}
 
     // --- Вызов из FoxGame ----------------------------------------------------
+    // score/best — SafeInt (значение зашифровано key ^ value). UI читает
+    // только через .Get() и печатает .Get(), поэтому расшифрованный int
+    // не «прилипает» ни к одному ImGui-виджету: подмена в памяти
+    // (DevTools/CE) не даст подогнать HUD.
     void DrawHUD(const Actor& fox, const Actor& wolf,
-                 int score, int best, float lives, State state,
-                 float titleBarHeight);
+                 const SafeInt& score, const SafeInt& best,
+                 float lives, State state, float titleBarHeight);
 
     void DrawToolPanel(const Actor& fox);
 
-    void DrawDeathScreen(int score, int best, bool newRecord);
+    void DrawDeathScreen(const SafeInt& score, const SafeInt& best,
+                         bool newRecord);
 
     // Меню «Настройки» (вызывается из OnMenuBar)
     void DrawSettingsMenu(State state);

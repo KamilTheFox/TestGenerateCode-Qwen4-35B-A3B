@@ -17,6 +17,7 @@
 //              Space — рестарт (на экране смерти), F11 — полный экран.
 // ============================================================================
 #include "core/App.h"
+#include "core/SafeInt.h"
 #include "game/Entities.h"
 #include "game/GameUI.h"
 #include "game/LevelGen.h"
@@ -96,8 +97,8 @@ private:
     Spawner      m_spawner;
     NavGrid      m_nav{kNavCell};
 
-    int   m_score = 0;
-    int   m_best  = 0;
+    SafeInt m_score;            // счёт (яблоки): внутри value ^ random
+    SafeInt m_best;             // рекорд: внутри value ^ random
     bool  m_newRecord = false;
     float m_lives = 3.0f;
     float m_invuln = 0.0f;
