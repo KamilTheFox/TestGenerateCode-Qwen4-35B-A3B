@@ -212,3 +212,6 @@ Fedora: `sudo dnf install gcc-c++ cmake git mesa-libGL-devel libpng-devel libXra
   искал по неверному следу (`EXIT_RUNTIME`). Настоящую причину — деструктор
   временного `App`, desktop-GLSL и WebGL1 вместо WebGL2 — нашёл
   **DeepSeek V4.1 Flash** (подробности: [HISTORY.md, раздел 8](HISTORY.md#8-webwasm-пустой-canvas-и-кто-нашёл-причину)).
+
+  Протестить веб версию можно тут:
+  https://foxhardsoftness.ru/games
